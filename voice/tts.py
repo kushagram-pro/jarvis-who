@@ -25,7 +25,7 @@ class TTSEngine:
         if not text or not text.strip():
             return
         
-        self._stop()
+        self.stop()
         self._stop_event.clear()
 
         self._speak_thread = threading.Thread(
@@ -97,3 +97,28 @@ def say(text:str, voice: str = DEFAULT_VOICE)-> None:
     if _global_engine is None:
         _global_engine = TTSEngine(voice=voice)
     _global_engine.speak(text)
+
+
+if __name__ == "__main__":
+    import time
+ 
+    tts = TTSEngine()
+ 
+    print("Test 1: basic speech")
+    tts.speak("Hello. I am JARVIS, your personal assistant. How may I help you today?")
+    time.sleep(6)  # wait for it to finish
+ 
+    print("Test 2: interruption — stopping after 1.5 seconds")
+    tts.speak("This is a long sentence that will be interrupted before it finishes playing back to you.")
+    time.sleep(1.5)
+    tts.stop()
+    print("Stopped.")
+    time.sleep(0.5)
+ 
+    print("Test 3: rapid successive calls — second should replace first")
+    tts.speak("First message, should be cut off.")
+    time.sleep(0.3)
+    tts.speak("Second message, this one should play fully.")
+    time.sleep(5)
+ 
+    print("All tests done.")
