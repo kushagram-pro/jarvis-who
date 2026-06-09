@@ -6,7 +6,7 @@ import numpy as np
 import sounddevice as sd
 from collections import deque
 from faster_whisper import WhisperModel
-from openwakeword.model import Model as WakeWordModel
+from voice.wake_word import WakeWordDetector
 
 SAMPLE_RATE = 16000
 CHUNK_DURATION = 0.03
@@ -38,9 +38,10 @@ class VoicePipeline:
         self.running  = False
         self._audio_buffer = queue.Queue()
         print("[VoicePipeline] Loading models...")
-        self.vad_model = load_silero_vad()
-        self.wake_model = WakeWordModel(wakeword_models = [WAKE_WORD], inference_framework="tflite")
-        print("[VoicePipeline] Models loaded.")
+        self.vad_model      = load_silero_vad()
+        self.wake_detector  = WakeWordDetector(wake_word=WAKE_WORD, threshold=WAKE_THRESHOLD)
+        self.whisper_model  = WhisperModel(WHISPER_MODEL, device=WHISPER_DEVICE, compute_type=WHISPER_COMPUTE)
+        print("[VoicePipeline] Models loaded. Ready.")
     
     def _audio_callback(self, indata, frames, time_info, status):
         if status:
@@ -96,4 +97,65 @@ class VoicePipeline:
         }
     
     def _processing_loop(self):
-        
+        ring_buffer = deque(maxlen=RING_BUFFER_SIZE)
+        recording = []
+        is_recording = False
+        silence_count = 0
+
+        print("[VoicePipeline] Listening for wake word...")
+
+        while self.running:
+            try:
+                chunk = self._audio_buffer.get(timeout=1.0)
+            except queue.Empty:
+                continue
+
+            if not is_recording:
+                ring_buffer.append(chunk)
+                if self._is_wake_word(chunk):
+                    print("[VoicePipeline] Wake word detected! Starting recording...")
+                    is_recording = True
+                    silence_count = 0
+                    recording = list(ring_buffer)
+            else:
+                recording.append(chunk)
+                if self._is_speech(chunk):
+                    silence_count = 0
+                else:
+                    silence_count += 1
+                    if silence_count >= SILENCE_CHUNKS:
+                        print("[VoicePipeline] Silence detected. Stopping recording and transcribing...")
+                        chunks_copy = recording.copy()
+                        threading.Thread(
+                            target=self._transcribe_and_queue,
+                            args=(chunks_copy,),
+                            daemon=True
+                        ).start()
+
+                        recording= []
+                        is_recording = False
+                        silence_count = 0
+                        ring_buffer.clear()
+                        print("[VoicePipeline] Listening for wake word...")
+
+    def _transcribe_and_queue(self, chunks):
+        result = self._transcribe(chunks)
+        if result:
+            print(f"[VoicePipeline] → Queue: \"{result['transcript']}\" (conf: {result['confidence']})")
+            self.output_queue.put(result)
+        else: 
+            print("[VoicePipeline] → Transcription result discarded (empty or junk).")
+
+    def start(self):
+        self.running = True
+        with sd.InputStream(
+            samplerate=SAMPLE_RATE,
+            channels=1,
+            dtype="float32",
+            blocksize=CHUNK_SAMPLES,
+            callback=self._audio_callback
+        ):
+            self._processing_loop()
+    
+    def stop(self):
+        self.running = False
